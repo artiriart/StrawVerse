@@ -28,6 +28,7 @@ import RecentHistory from "./catalog/RecentHistory";
 import AiringCalendar from "./catalog/AiringCalendar";
 import CatalogGrid from "./catalog/CatalogGrid";
 import TagPickerModal from "./catalog/TagPickerModal";
+import Dropdown from "./common/Dropdown";
 import ProviderSearchModal from "./ProviderSearchModal";
 
 const UNIVERSAL_GENRES = [
@@ -105,6 +106,8 @@ const getMalStatusOptions = (type) => {
     { label: "On Hold", value: "on_hold" },
     { label: "Dropped", value: "dropped" },
     { label: "Not in List", value: "not_in_list" },
+    { label: "New Series Only", value: "new_series_only" },
+    { label: "Unwatched Sequels / Related", value: "unwatched_related" },
   ];
 };
 
@@ -125,6 +128,40 @@ const FORMAT_OPTIONS = [
   { label: "Manga", value: "Manga" },
   { label: "Manhwa", value: "Manhwa" },
   { label: "Manhua", value: "Manhua" },
+];
+
+const MOVIE_TYPE_OPTIONS = [
+  { label: "All", value: "" },
+  { label: "Movie", value: "movie" },
+  { label: "TV", value: "tv" },
+];
+
+const MOVIE_SORT_OPTIONS = [
+  { label: "Trending / Popular", value: "" },
+  { label: "Top Rated", value: "score" },
+  { label: "Newest", value: "newest" },
+  { label: "Title (A-Z)", value: "title" },
+];
+
+const TMDB_GENRES = [
+  "Action",
+  "Adventure",
+  "Animation",
+  "Comedy",
+  "Crime",
+  "Documentary",
+  "Drama",
+  "Family",
+  "Fantasy",
+  "History",
+  "Horror",
+  "Music",
+  "Mystery",
+  "Romance",
+  "Science Fiction",
+  "Thriller",
+  "War",
+  "Western",
 ];
 
 function matchSeasonYearClient(airedStr, season, year) {
@@ -239,7 +276,11 @@ function matchItemFilters(item, filters) {
   ) {
     const targetStatus = String(filters.malStatus).toLowerCase();
     const itemStatus = String(item.malStatus || "").toLowerCase();
-    if (targetStatus === "not_in_list") {
+    if (
+      targetStatus === "not_in_list" ||
+      targetStatus === "new_series_only" ||
+      targetStatus === "unwatched_related"
+    ) {
       if (itemStatus) return false;
     } else if (targetStatus === "watching" || targetStatus === "reading") {
       if (itemStatus !== "watching" && itemStatus !== "reading") {
@@ -259,11 +300,36 @@ function matchItemFilters(item, filters) {
     }
   }
 
-  // 4. Genre filter
+  // 4. Genre filter (supports single string or multi-select array)
   if (filters.genre && filters.genre !== "All" && filters.genre !== "") {
-    if (item.genres) {
-      const targetGenre = String(filters.genre).toLowerCase();
-      if (!String(item.genres).toLowerCase().includes(targetGenre))
+    const selectedGenres = (
+      Array.isArray(filters.genre)
+        ? filters.genre
+        : String(filters.genre)
+            .split(",")
+            .map((g) => g.trim())
+    ).filter((g) => g && g.toLowerCase() !== "all");
+    if (selectedGenres.length > 0 && item.genres) {
+      const itemGenresLower = String(item.genres).toLowerCase();
+      if (
+        !selectedGenres.every((g) => itemGenresLower.includes(g.toLowerCase()))
+      )
+        return false;
+    }
+  }
+
+  // 4b. Exclude Genres (blacklist)
+  if (filters.excludeGenre && filters.excludeGenre !== "") {
+    const excludedGenres = (
+      Array.isArray(filters.excludeGenre)
+        ? filters.excludeGenre
+        : String(filters.excludeGenre)
+            .split(",")
+            .map((g) => g.trim())
+    ).filter((g) => g && g.toLowerCase() !== "all");
+    if (excludedGenres.length > 0 && item.genres) {
+      const itemGenresLower = String(item.genres).toLowerCase();
+      if (excludedGenres.some((g) => itemGenresLower.includes(g.toLowerCase())))
         return false;
     }
   }
@@ -391,11 +457,14 @@ export default function Catalog({
   const [tagModalMedia, setTagModalMedia] = useState(null);
   const [providerSearchItem, setProviderSearchItem] = useState(null);
   const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(
-    () => provider === "mal" && type !== "Movies",
+    () => provider === "mal",
   );
   const [providerMetadataList, setProviderMetadataList] = useState([]);
   const [catalogSource, setCatalogSource] = useState(() => {
-    return sessionStorage.getItem(`catalog_source_${type}`) || "mal";
+    return (
+      sessionStorage.getItem(`catalog_source_${type}`) ||
+      (type === "Movies" ? "tmdb" : "mal")
+    );
   });
   const [totalCount, setTotalCount] = useState(null);
   const [enableDownloadAll, setEnableDownloadAll] = useState(false);
@@ -519,6 +588,35 @@ export default function Catalog({
     }
   };
 
+  const invalidateCatalogCaches = useCallback(
+    (targetType = type) => {
+      didFetchRef.current = false;
+      if (!window.catalogCache) return;
+      const prefix = `${targetType}_`;
+      Object.keys(window.catalogCache).forEach((k) => {
+        if (
+          k.startsWith(prefix) ||
+          k.startsWith("Anime_") ||
+          k.startsWith("Manga_")
+        ) {
+          if (
+            window.catalogCache[k] &&
+            typeof window.catalogCache[k] === "object"
+          ) {
+            window.catalogCache[k] = {
+              ...window.catalogCache[k],
+              data: null,
+              fetchedPages: {},
+            };
+          } else {
+            delete window.catalogCache[k];
+          }
+        }
+      });
+    },
+    [type],
+  );
+
   const handleToggleHidden = async (item) => {
     if (!item) return;
     try {
@@ -550,9 +648,7 @@ export default function Catalog({
             return next;
           });
         }
-        if (window.catalogCache) {
-          delete window.catalogCache[`${type}_${provider}`];
-        }
+        invalidateCatalogCaches(type);
       }
     } catch (_) {}
   };
@@ -1206,8 +1302,10 @@ export default function Catalog({
         label: "Sort",
         options: {
           Latest: "",
+          Oldest: "oldest",
           "Top Rated": "score",
           "Most Popular": "popularity",
+          "Least Popular": "least_popular",
           "Title A-Z": "title-az",
         },
       },
@@ -1232,6 +1330,9 @@ export default function Catalog({
         source.startsWith("ext:"))
     ) {
       return `/api/list/${type}/${source}`;
+    }
+    if (source === "tmdb" || (type === "Movies" && (!source || source === "mal"))) {
+      return `/api/list/${type}/tmdb`;
     }
     return `/api/list/${type}/mal`;
   };
@@ -1392,9 +1493,7 @@ export default function Catalog({
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          buildListBody(page, currentFilters, activeSearch),
-        ),
+        body: JSON.stringify(buildListBody(page, currentFilters, activeSearch)),
       });
 
       if (!response.ok) throw new Error("Network error fetching catalog data.");
@@ -2009,12 +2108,6 @@ export default function Catalog({
             delete window.catalogCache[`Manga_local`];
             delete window.catalogCache[`Movies_local`];
           }
-          swalSuccess(
-            "Removed",
-            isDownloaded
-              ? `"${item.title}" and its downloaded files have been deleted.`
-              : `"${item.title}" has been removed from your library.`,
-          );
         } else {
           swalError(
             "Error",
@@ -2121,9 +2214,13 @@ export default function Catalog({
 
   // Which type and provider a catalog card opens with.
   const resolveCardTarget = (item) => {
+    const isTmdbItem =
+      (typeof item.id === "string" && item.id.startsWith("tmdb:")) ||
+      item.provider === "tmdb";
     const itemType =
-      typeof item.id === "string" &&
-      (item.id.startsWith("tv:") || item.id.startsWith("movie:"))
+      isTmdbItem ||
+      (typeof item.id === "string" &&
+        (item.id.startsWith("tv:") || item.id.startsWith("movie:")))
         ? "Movies"
         : item.type === "Movies" ||
             item.type === "Manga" ||
@@ -2131,7 +2228,7 @@ export default function Catalog({
           ? item.type
           : type;
     const resolvedProv =
-      item.provider && item.provider !== "mal"
+      item.provider && item.provider !== "mal" && item.provider !== "tmdb"
         ? item.provider
         : catalogSource?.startsWith("unique:")
           ? catalogSource.replace(/^unique[:_]/, "")
@@ -2146,7 +2243,8 @@ export default function Catalog({
       itemType,
       prov: resolvedProv || defaultProv,
       needsMapping:
-        item.isMapped === false && !item.isUnmapped && itemType !== "Movies",
+        isTmdbItem ||
+        (item.isMapped === false && !item.isUnmapped && itemType !== "Movies"),
     };
   };
 
@@ -2718,316 +2816,411 @@ export default function Catalog({
           onCatalogSourceChange={handleCatalogSourceChange}
           availableProviders={providerMetadataList}
         />
+      </div>
 
-        {/* Universal Filter panel */}
-        {provider === "mal" && type !== "Movies" && (
-          <div className="filter-panel">
-            <div className="filter-grid">
-              {/* 0. Catalog Source */}
+      {/* Universal Filter panel */}
+      {provider === "mal" && type === "Movies" && (
+        <div className="filter-panel glass-panel">
+          <div className="filter-grid">
+            {/* 0. Catalog Source */}
+            <div className="filter-group">
+              <label className="filter-label">Source</label>
+              <Dropdown
+                value={catalogSource || "tmdb"}
+                onChange={(val) => handleCatalogSourceChange(val)}
+                options={[
+                  { value: "tmdb", label: "TMDB" },
+                  ...filteredProviders.map((p) => ({
+                    value: `ext:${p.table_name}`,
+                    label: p.display_name,
+                  })),
+                ]}
+              />
+            </div>
+
+            {/* 1. Type (Movie / TV) */}
+            <div className="filter-group">
+              <label className="filter-label">Type</label>
+              <Dropdown
+                value={activeFilters.type || ""}
+                onChange={(val) => handleFilterChange("type", val)}
+                options={MOVIE_TYPE_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+              />
+            </div>
+
+            {/* 2. Genre */}
+            <div className="filter-group">
+              <label className="filter-label">Genre</label>
+              <Dropdown
+                multiple
+                placeholder="All Genres"
+                value={activeFilters.genre || []}
+                onChange={(val) =>
+                  handleFilterChange(
+                    "genre",
+                    Array.isArray(val) && val.length > 0 ? val : "",
+                  )
+                }
+                options={TMDB_GENRES.map((g) => ({ value: g, label: g }))}
+              />
+            </div>
+
+            {/* 3. Year */}
+            <div className="filter-group">
+              <label className="filter-label">Year</label>
+              <Dropdown
+                value={activeFilters.year || ""}
+                onChange={(val) => handleFilterChange("year", val)}
+                options={[
+                  { value: "", label: "All Years" },
+                  ...YEARS_LIST.map((y) => ({
+                    value: String(y),
+                    label: String(y),
+                  })),
+                ]}
+              />
+            </div>
+
+            {/* 4. Sort */}
+            <div className="filter-group">
+              <label className="filter-label">Sort</label>
+              <Dropdown
+                value={activeFilters.sort || ""}
+                onChange={(val) => handleFilterChange("sort", val)}
+                options={MOVIE_SORT_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {provider === "mal" && type !== "Movies" && (
+        <div className="filter-panel glass-panel">
+          <div className="filter-grid">
+            {/* 0. Catalog Source */}
+            <div className="filter-group">
+              <label className="filter-label">Source</label>
+              <Dropdown
+                value={catalogSource || "mal"}
+                onChange={(val) => handleCatalogSourceChange(val)}
+                options={[
+                  { value: "mal", label: "MAL" },
+                  { value: "on:anilist", label: "AniList" },
+                  ...(type === "Manga"
+                    ? [{ value: "on:mangabaka", label: "MangaBaka" }]
+                    : []),
+                  ...filteredProviders.map((p) => ({
+                    value: `ext:${p.table_name}`,
+                    label: p.display_name,
+                  })),
+                ]}
+              />
+            </div>
+            {/* 1. User Tags */}
+            {localTags.length > 0 && (
               <div className="filter-group">
-                <label className="filter-label">Source</label>
-                <select
-                  value={catalogSource || "mal"}
-                  onChange={(e) => handleCatalogSourceChange(e.target.value)}
-                  className={`filter-select ${catalogSource && catalogSource !== "mal" ? "is-active" : ""}`}
-                  aria-label="Select Catalog Source"
-                >
-                  <option value="mal">MAL</option>
-                  <option value="on:anilist">AniList</option>
-                  {type === "Manga" && (
-                    <option value="on:mangabaka">MangaBaka</option>
+                <label className="filter-label">Tag</label>
+                <Dropdown
+                  value={activeFilters.tag || ""}
+                  onChange={(val) => handleFilterChange("tag", val)}
+                  options={[
+                    { value: "", label: "All Tags" },
+                    ...localTags.map((t) => ({ value: t, label: t })),
+                  ]}
+                />
+              </div>
+            )}
+
+            {/* 2. Genre */}
+            <div className="filter-group">
+              <label className="filter-label">Genre</label>
+              <Dropdown
+                multiple
+                placeholder="All Genres"
+                value={activeFilters.genre || []}
+                onChange={(val) =>
+                  handleFilterChange(
+                    "genre",
+                    Array.isArray(val) && val.length > 0 ? val : "",
+                  )
+                }
+                options={UNIVERSAL_GENRES.map((g) => ({ value: g, label: g }))}
+              />
+            </div>
+
+            {/* 2b. Exclude Genres */}
+            <div className="filter-group">
+              <label className="filter-label">Exclude Genres</label>
+              <Dropdown
+                multiple
+                placeholder="None"
+                value={activeFilters.excludeGenre || []}
+                onChange={(val) =>
+                  handleFilterChange(
+                    "excludeGenre",
+                    Array.isArray(val) && val.length > 0 ? val : "",
+                  )
+                }
+                options={UNIVERSAL_GENRES.map((g) => ({ value: g, label: g }))}
+              />
+            </div>
+
+            {/* 3. Season */}
+            <div className="filter-group">
+              <label className="filter-label">Season</label>
+              <Dropdown
+                value={activeFilters.season || ""}
+                onChange={(val) => handleFilterChange("season", val)}
+                options={[
+                  { value: "", label: "All Seasons" },
+                  ...SEASONS_LIST.map((s) => ({ value: s, label: s })),
+                ]}
+              />
+            </div>
+
+            {/* 4. Year */}
+            <div className="filter-group">
+              <label className="filter-label">Year</label>
+              <Dropdown
+                value={activeFilters.year || ""}
+                onChange={(val) => handleFilterChange("year", val)}
+                options={[
+                  { value: "", label: "All Years" },
+                  ...YEARS_LIST.map((y) => ({
+                    value: String(y),
+                    label: String(y),
+                  })),
+                ]}
+              />
+            </div>
+
+            {/* Watch / Reading Status (MAL + AniList + MangaBaka + Local) */}
+            <div className="filter-group">
+              <label className="filter-label">
+                {type === "Manga" ? "Reading Status" : "Watch Status"}
+              </label>
+              <Dropdown
+                value={activeFilters.malStatus || ""}
+                onChange={(val) => handleFilterChange("malStatus", val)}
+                options={getMalStatusOptions(type).map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+              />
+            </div>
+
+            {/* 8. Format / Type */}
+            <div className="filter-group">
+              <label className="filter-label">Format</label>
+              <Dropdown
+                value={activeFilters.format || ""}
+                onChange={(val) => handleFilterChange("format", val)}
+                options={FORMAT_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+              />
+            </div>
+
+            {/* 9. Airing / Status */}
+            <div className="filter-group">
+              <label className="filter-label">Status</label>
+              <Dropdown
+                value={activeFilters.status || ""}
+                onChange={(val) => handleFilterChange("status", val)}
+                options={STATUS_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+              />
+            </div>
+
+            {/* 10. Provider-native Sort (e.g. Anikoto / MangaFire sort) */}
+            {availableFilters?.sort && (
+              <div className="filter-group">
+                <label className="filter-label">Sort</label>
+                <Dropdown
+                  value={activeFilters.sort || ""}
+                  onChange={(val) => handleFilterChange("sort", val)}
+                  options={Object.entries(availableFilters.sort.options).map(
+                    ([optLabel, optVal]) => ({
+                      value: optVal,
+                      label: optLabel,
+                    }),
                   )}
-                  {filteredProviders.map((p) => (
-                    <option key={p.table_name} value={`ext:${p.table_name}`}>
-                      {p.display_name}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
-              {/* 1. User Tags */}
-              {localTags.length > 0 && (
-                <div className="filter-group">
-                  <label className="filter-label">Tag</label>
-                  <select
-                    value={activeFilters.tag || ""}
-                    onChange={(e) => handleFilterChange("tag", e.target.value)}
-                    className={`filter-select ${activeFilters.tag ? "is-active" : ""}`}
-                  >
-                    <option value="">All Tags</option>
-                    {localTags.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
+            )}
+
+            {/* 11. Mapped filter */}
+            <div className="filter-group">
+              <label className="filter-label">Mapped</label>
+              <Dropdown
+                value={activeFilters.mapped || ""}
+                onChange={(val) => handleFilterChange("mapped", val)}
+                options={[
+                  { value: "", label: "All" },
+                  { value: "yes", label: "Yes (Mapped)" },
+                  { value: "no", label: "No (Unmapped)" },
+                ]}
+              />
+            </div>
+
+            {/* 12. Downloads filter */}
+            <div className="filter-group">
+              <label className="filter-label">Downloads</label>
+              <Dropdown
+                value={activeFilters.downloadStatus || ""}
+                onChange={(val) => handleFilterChange("downloadStatus", val)}
+                options={[
+                  { value: "", label: "All" },
+                  { value: "not_downloaded", label: "Hide Downloaded" },
+                  { value: "downloaded", label: "Downloaded Only" },
+                ]}
+              />
+            </div>
+
+            {/* 13. Hidden titles filter */}
+            <div className="filter-group">
+              <label className="filter-label">Hidden</label>
+              <Dropdown
+                value={activeFilters.hiddenFilter || ""}
+                onChange={(val) => handleFilterChange("hiddenFilter", val)}
+                options={[
+                  { value: "", label: "Hide Hidden" },
+                  { value: "hidden_only", label: "Hidden Only" },
+                  { value: "all", label: "Show All" },
+                ]}
+              />
+            </div>
+
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="filter-reset-btn"
+                title="Clear all filters"
+                style={{ height: "38px", alignSelf: "flex-end" }}
+              >
+                <RotateCcw size={13} />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+
+          <div className="filter-meta-subline">
+            <div className="filter-meta-left">
+              <Clock size={13} />
+              <span>
+                {data?.lastFetched ? (
+                  <>
+                    Last updated on{" "}
+                    <strong>
+                      {new Date(data.lastFetched).toLocaleDateString(
+                        undefined,
+                        {
+                          year: "numeric",
+                          month: "short",
+                          day: "numeric",
+                        },
+                      )}
+                    </strong>
+                  </>
+                ) : (
+                  <>
+                    Last updated <strong>right now</strong>
+                  </>
+                )}
+              </span>
+            </div>
+            {totalCount != null && (
+              <div className="filter-meta-right">
+                {totalCount.toLocaleString()} results found
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Discover Provider-native Filter panel */}
+      {provider === "provider" &&
+        type !== "Movies" &&
+        isFilterPanelOpen &&
+        availableFilters &&
+        Object.keys(availableFilters).length > 0 && (
+          <div className="filter-panel glass-panel">
+            {activeFilterCount > 0 && (
+              <div className="filter-panel-header">
+                <div className="filter-panel-left">
+                  <span className="filter-count-label">
+                    {activeFilterCount} active
+                  </span>
                 </div>
-              )}
-
-              {/* 2. Genre */}
-              <div className="filter-group">
-                <label className="filter-label">Genre</label>
-                <select
-                  value={activeFilters.genre || ""}
-                  onChange={(e) => handleFilterChange("genre", e.target.value)}
-                  className={`filter-select ${activeFilters.genre ? "is-active" : ""}`}
-                >
-                  <option value="">All Genres</option>
-                  {UNIVERSAL_GENRES.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* 3. Season */}
-              <div className="filter-group">
-                <label className="filter-label">Season</label>
-                <select
-                  value={activeFilters.season || ""}
-                  onChange={(e) => handleFilterChange("season", e.target.value)}
-                  className={`filter-select ${activeFilters.season ? "is-active" : ""}`}
-                >
-                  <option value="">All Seasons</option>
-                  {SEASONS_LIST.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* 4. Year */}
-              <div className="filter-group">
-                <label className="filter-label">Year</label>
-                <select
-                  value={activeFilters.year || ""}
-                  onChange={(e) => handleFilterChange("year", e.target.value)}
-                  className={`filter-select ${activeFilters.year ? "is-active" : ""}`}
-                >
-                  <option value="">All Years</option>
-                  {YEARS_LIST.map((y) => (
-                    <option key={y} value={y}>
-                      {y}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Watch / Reading Status (MAL + AniList + MangaBaka + Local) */}
-              <div className="filter-group">
-                <label className="filter-label">
-                  {type === "Manga" ? "Reading Status" : "Watch Status"}
-                </label>
-                <select
-                  value={activeFilters.malStatus || ""}
-                  onChange={(e) =>
-                    handleFilterChange("malStatus", e.target.value)
-                  }
-                  className={`filter-select ${activeFilters.malStatus ? "is-active" : ""}`}
-                >
-                  {getMalStatusOptions(type).map((opt) => (
-                    <option key={opt.label} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* 8. Format / Type */}
-              <div className="filter-group">
-                <label className="filter-label">Format</label>
-                <select
-                  value={activeFilters.format || ""}
-                  onChange={(e) => handleFilterChange("format", e.target.value)}
-                  className={`filter-select ${activeFilters.format ? "is-active" : ""}`}
-                >
-                  {FORMAT_OPTIONS.map((opt) => (
-                    <option key={opt.label} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* 9. Airing / Status */}
-              <div className="filter-group">
-                <label className="filter-label">Status</label>
-                <select
-                  value={activeFilters.status || ""}
-                  onChange={(e) => handleFilterChange("status", e.target.value)}
-                  className={`filter-select ${activeFilters.status ? "is-active" : ""}`}
-                >
-                  {STATUS_OPTIONS.map((opt) => (
-                    <option key={opt.label} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* 10. Provider-native Sort (e.g. Anikoto / MangaFire sort) */}
-              {availableFilters?.sort && (
-                <div className="filter-group">
-                  <label className="filter-label">Sort</label>
-                  <select
-                    value={activeFilters.sort || ""}
-                    onChange={(e) => handleFilterChange("sort", e.target.value)}
-                    className={`filter-select ${activeFilters.sort ? "is-active" : ""}`}
-                  >
-                    {Object.entries(availableFilters.sort.options).map(
-                      ([optLabel, optVal]) => (
-                        <option key={optLabel} value={optVal}>
-                          {optLabel}
-                        </option>
-                      ),
-                    )}
-                  </select>
-                </div>
-              )}
-
-              {/* 11. Mapped filter */}
-              <div className="filter-group">
-                <label className="filter-label">Mapped</label>
-                <select
-                  value={activeFilters.mapped || ""}
-                  onChange={(e) => handleFilterChange("mapped", e.target.value)}
-                  className={`filter-select ${activeFilters.mapped ? "is-active" : ""}`}
-                >
-                  <option value="">All</option>
-                  <option value="yes">Yes (Mapped)</option>
-                  <option value="no">No (Unmapped)</option>
-                </select>
-              </div>
-
-              {/* 12. Downloads filter */}
-              <div className="filter-group">
-                <label className="filter-label">Downloads</label>
-                <select
-                  value={activeFilters.downloadStatus || ""}
-                  onChange={(e) =>
-                    handleFilterChange("downloadStatus", e.target.value)
-                  }
-                  className={`filter-select ${activeFilters.downloadStatus ? "is-active" : ""}`}
-                >
-                  <option value="">All</option>
-                  <option value="not_downloaded">Hide Downloaded</option>
-                  <option value="downloaded">Downloaded Only</option>
-                </select>
-              </div>
-
-              {/* 13. Hidden titles filter */}
-              <div className="filter-group">
-                <label className="filter-label">Hidden</label>
-                <select
-                  value={activeFilters.hiddenFilter || ""}
-                  onChange={(e) =>
-                    handleFilterChange("hiddenFilter", e.target.value)
-                  }
-                  className={`filter-select ${activeFilters.hiddenFilter ? "is-active" : ""}`}
-                >
-                  <option value="">Hide Hidden</option>
-                  <option value="hidden_only">Hidden Only</option>
-                  <option value="all">Show All</option>
-                </select>
-              </div>
-
-              {activeFilterCount > 0 && (
                 <button
                   type="button"
                   onClick={handleResetFilters}
                   className="filter-reset-btn"
                   title="Clear all filters"
-                  style={{ height: "34px", alignSelf: "flex-end" }}
                 >
                   <RotateCcw size={13} />
-                  <span>Reset</span>
+                  <span>Reset All</span>
                 </button>
+              </div>
+            )}
+            <div className="filter-grid">
+              {provider === "local" && (
+                <div className="filter-group">
+                  <label className="filter-label">Downloads</label>
+                  <Dropdown
+                    value={activeFilters.downloadStatus || ""}
+                    onChange={(val) =>
+                      handleFilterChange("downloadStatus", val)
+                    }
+                    options={[
+                      { value: "", label: "All" },
+                      { value: "downloaded", label: "Downloaded Only" },
+                      { value: "not_downloaded", label: "Not Downloaded" },
+                    ]}
+                  />
+                </div>
+              )}
+              {availableFilters && Object.keys(availableFilters).length > 0 ? (
+                Object.entries(availableFilters).map(([key, filter]) => (
+                  <div key={key} className="filter-group">
+                    <label className="filter-label">{filter.label}</label>
+                    <Dropdown
+                      value={activeFilters[key] || ""}
+                      onChange={(val) => handleFilterChange(key, val)}
+                      options={Object.entries(filter.options).map(
+                        ([optLabel, optVal]) => ({
+                          value: optVal,
+                          label: optLabel,
+                        }),
+                      )}
+                    />
+                  </div>
+                ))
+              ) : (
+                <div
+                  style={{
+                    gridColumn: "1 / -1",
+                    fontSize: "13px",
+                    color: "var(--text-muted, rgba(255, 255, 255, 0.6))",
+                    padding: "4px 0",
+                  }}
+                >
+                  No filters available for this provider.
+                </div>
               )}
             </div>
           </div>
         )}
-
-        {/* Discover Provider-native Filter panel */}
-        {provider === "provider" &&
-          type !== "Movies" &&
-          isFilterPanelOpen &&
-          availableFilters &&
-          Object.keys(availableFilters).length > 0 && (
-            <div className="filter-panel">
-              {activeFilterCount > 0 && (
-                <div className="filter-panel-header">
-                  <div className="filter-panel-left">
-                    <span className="filter-count-label">
-                      {activeFilterCount} active
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleResetFilters}
-                    className="filter-reset-btn"
-                    title="Clear all filters"
-                  >
-                    <RotateCcw size={13} />
-                    <span>Reset All</span>
-                  </button>
-                </div>
-              )}
-              <div className="filter-grid">
-                {provider === "local" && (
-                  <div className="filter-group">
-                    <label className="filter-label">Downloads</label>
-                    <select
-                      value={activeFilters.downloadStatus || ""}
-                      onChange={(e) =>
-                        handleFilterChange("downloadStatus", e.target.value)
-                      }
-                      className={`filter-select ${activeFilters.downloadStatus ? "is-active" : ""}`}
-                    >
-                      <option value="">All</option>
-                      <option value="downloaded">Downloaded Only</option>
-                      <option value="not_downloaded">Not Downloaded</option>
-                    </select>
-                  </div>
-                )}
-                {availableFilters &&
-                Object.keys(availableFilters).length > 0 ? (
-                  Object.entries(availableFilters).map(([key, filter]) => (
-                    <div key={key} className="filter-group">
-                      <label className="filter-label">{filter.label}</label>
-                      <select
-                        value={activeFilters[key] || ""}
-                        onChange={(e) =>
-                          handleFilterChange(key, e.target.value)
-                        }
-                        className={`filter-select ${activeFilters[key] ? "is-active" : ""}`}
-                      >
-                        {Object.entries(filter.options).map(
-                          ([optLabel, optVal]) => (
-                            <option key={optLabel} value={optVal}>
-                              {optLabel}
-                            </option>
-                          ),
-                        )}
-                      </select>
-                    </div>
-                  ))
-                ) : (
-                  <div
-                    style={{
-                      gridColumn: "1 / -1",
-                      fontSize: "13px",
-                      color: "var(--text-muted, rgba(255, 255, 255, 0.6))",
-                      padding: "4px 0",
-                    }}
-                  >
-                    No filters available for this provider.
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-      </div>
 
       <LibraryStats
         type={type}
@@ -3114,33 +3307,6 @@ export default function Catalog({
         />
       ) : (
         <>
-          {provider === "mal" && (
-            <div className="unique-provider-banner">
-              <div className="banner-left">
-                <Clock size={14} className="banner-icon" />
-                <span>
-                  Last updated on{" "}
-                  <strong>
-                    {data?.lastFetched
-                      ? new Date(data.lastFetched).toLocaleDateString(
-                          undefined,
-                          {
-                            year: "numeric",
-                            month: "short",
-                            day: "numeric",
-                          },
-                        )
-                      : "Recently"}
-                  </strong>
-                </span>
-              </div>
-              {totalCount != null && (
-                <div className="banner-right">
-                  <span>{totalCount.toLocaleString()} results found</span>
-                </div>
-              )}
-            </div>
-          )}
           {activeFilters.malStatus &&
           !(data?.malLoggedIn ?? malLoggedIn ?? false) ? (
             <div

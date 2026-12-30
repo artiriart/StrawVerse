@@ -1,3 +1,9 @@
+// "strawverse --cli -- <command>" runs the command line instead of the app (see cli.js).
+if (process.argv.includes("--cli")) {
+  require("./cli.js");
+  return;
+}
+
 // suppress node:sqlite experimental warning (intentional use)
 process.removeAllListeners("warning");
 process.on("warning", (w) => {
@@ -252,6 +258,7 @@ const { isBypassableUrl } = require(
   path.join(backendDir, "utils", "extensionRegistry"),
 );
 const { registerSharedStateHandlers } = require("./sharedState");
+const { registerSubGenerator } = require("./whisper/ipc");
 const { checkForMappingUpdates } = require(
   path.join(backendDir, "utils", "mappingUpdater"),
 );
@@ -356,6 +363,11 @@ appExpress.use((req, res, next) => {
 appExpress.use(routes);
 
 registerSharedStateHandlers();
+const subGenerator = registerSubGenerator({
+  settingfetch,
+  settingupdate,
+  logger,
+});
 
 function stripElectronBrands(value = "") {
   return value
@@ -1084,6 +1096,7 @@ app.on("will-quit", () => {
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.once(sig, () => {
+    subGenerator.dispose();
     terminateFfmpeg().catch(() => {});
   });
 }

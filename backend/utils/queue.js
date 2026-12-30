@@ -187,6 +187,7 @@ async function removeQueue(AnimeEpId, isSuccess = false) {
     if (!AnimeEpId) {
       await run("DELETE FROM DownloadQueue");
       AnimeQueue.length = 0;
+      global.subGen?.mediaRemoved(null);
       resetDomainConcurrency();
       try {
         global.sendToRenderer("download-logger", {
@@ -210,6 +211,7 @@ async function removeQueue(AnimeEpId, isSuccess = false) {
   if (indexToRemove !== -1) {
     removedItem = AnimeQueue[indexToRemove];
     AnimeQueue.splice(indexToRemove, 1);
+    if (!isSuccess) global.subGen?.mediaRemoved(AnimeEpId);
   }
   if (AnimeQueue.length === 0) {
     resetDomainConcurrency();
@@ -291,6 +293,7 @@ async function removeMultipleFromQueue(epids = []) {
     }
     const epidsSet = new Set(epids.map((id) => String(id)));
     AnimeQueue = AnimeQueue.filter((item) => !epidsSet.has(String(item.epid)));
+    for (const epid of epidsSet) global.subGen?.mediaRemoved(epid);
     if (AnimeQueue.length === 0) {
       resetDomainConcurrency();
     }
@@ -390,6 +393,8 @@ async function updateQueue(
       totalSegments > 0
         ? Math.floor((currentSegments / totalSegments) * 100)
         : 0;
+
+    global.subGen?.mediaProgress(epid, progressPercentage);
 
     const lastPct = AnimeQueue[indexToUpdate].lastSavedPct;
     if (
@@ -627,7 +632,8 @@ async function continuousExecution() {
               Type,
             } = currentTask;
             if (config && Title && EpNum && epid && SubDub) {
-              await downloadep(
+              await global.subGen?.mediaStarted(currentTask);
+              const media = await downloadep(
                 {
                   ...config,
                   Type,
@@ -641,6 +647,8 @@ async function continuousExecution() {
                 malid,
                 animeId,
               );
+              if (media) global.subGen?.mediaReady(currentTask, media);
+              else global.subGen?.mediaRemoved(epid);
             } else {
               logger.error(
                 `Error message: Some ${currentTask.Type || "Media"} Data missing [ removing from queue ]`,
@@ -951,7 +959,7 @@ async function downloadep(
     });
 
     logger.info(`[queueWorker] ${AnimeEpId} phase: resolving-sources`);
-    await downloadEpisodeByQuality(
+    return await downloadEpisodeByQuality(
       Videoconfig,
       EpNum,
       directoryPath,
@@ -971,7 +979,11 @@ function extractSourceQualityHeight(s) {
 }
 
 function parseMasterPlaylistHeights(body) {
-  if (!body || typeof body !== "string" || !body.includes("#EXT-X-STREAM-INF:")) {
+  if (
+    !body ||
+    typeof body !== "string" ||
+    !body.includes("#EXT-X-STREAM-INF:")
+  ) {
     return [];
   }
   const heights = new Set();
@@ -1407,21 +1419,26 @@ async function downloadEpisodeByQuality(
         : config?.quality || "1080p";
 
     const currentSettings = (await settingfetch()) || {};
-    const preferredLangs = config?.preferredSubtitleLanguages ||
-      currentSettings?.preferredSubtitleLanguages || ["English"];
+    const hasExplicitSubtitles = Array.isArray(config?.selectedSubtitles);
+    const preferredLangs = hasExplicitSubtitles
+      ? config.selectedSubtitles
+      : config?.preferredSubtitleLanguages ||
+        currentSettings?.preferredSubtitleLanguages || ["English"];
 
-    let filteredSubtitles = (subdub === "hsub" ? [] : subtitles || []).filter(
-      (sub) => {
-        if (!sub || typeof sub !== "object") return false;
-        const subLang = sub.lang || sub.label || sub.language;
-        return (
-          subLang !== "Thumbnails" &&
-          isLanguagePreferred(subLang, preferredLangs)
-        );
-      },
-    );
+    let filteredSubtitles = (
+      subdub === "hsub" || (hasExplicitSubtitles && preferredLangs.length === 0)
+        ? []
+        : subtitles || []
+    ).filter((sub) => {
+      if (!sub || typeof sub !== "object") return false;
+      const subLang = sub.lang || sub.label || sub.language;
+      return (
+        subLang !== "Thumbnails" && isLanguagePreferred(subLang, preferredLangs)
+      );
+    });
     if (
       subdub !== "hsub" &&
+      !hasExplicitSubtitles &&
       preferredLangs.length > 0 &&
       filteredSubtitles.length === 0 &&
       Array.isArray(subtitles) &&
@@ -1472,8 +1489,7 @@ async function downloadEpisodeByQuality(
           currentSettings.mediaServerNaming === true
             ? "plex_jellyfin"
             : movieScheme,
-        quality:
-          currentSettings.mediaServerNaming === true ? dlQuality : null,
+        quality: currentSettings.mediaServerNaming === true ? dlQuality : null,
         year: movieYear,
         isSingleMovie,
         ext: "",
@@ -1493,7 +1509,7 @@ async function downloadEpisodeByQuality(
       });
     }
 
-    await downloadVideo(
+    const media = await downloadVideo(
       selectedSource.url,
       directoryName,
       episodeNumber,
@@ -1515,7 +1531,8 @@ async function downloadEpisodeByQuality(
         ? "0"
         : currentSettings.minDownloadSpeed || "300 KB/s",
       isSingleMovie,
-      subdub,
+      config?.audioLanguages || subdub,
+      config?.selectedSubtitles ?? null,
     );
     hostSkipByEpid.delete(epid);
 
@@ -1575,6 +1592,7 @@ async function downloadEpisodeByQuality(
         logger.warn(`[queueWorker] Failed to save skip times: ${err.message}`);
       }
     }
+    return media;
   } catch (err) {
     throw err;
   }
@@ -1598,6 +1616,7 @@ async function downloadVideo(
   minDownloadSpeed = null,
   isSingleMovie = false,
   subdub = null,
+  selectedSubtitles = null,
 ) {
   try {
     const qualStr = quality ? ` ( ${quality} )` : "";
@@ -1613,7 +1632,7 @@ async function downloadVideo(
         : "";
     const epPrefix = isSingleMovie ? "Movie" : `EP ${cleanEp}`;
 
-    await download({
+    return await download({
       directory: directoryPath,
       Epnum: episodeNumber,
       streamUrl: Url,
@@ -1630,6 +1649,7 @@ async function downloadVideo(
       fileBase: fileBase,
       minDownloadSpeed: minDownloadSpeed,
       subdub: subdub,
+      selectedSubtitles: selectedSubtitles,
     });
   } catch (err) {
     if (err.message === "Queue Paused" || err.message === "Episode Cancelled") {
@@ -1728,6 +1748,8 @@ module.exports = {
   isQueuePaused,
   pauseQueue,
   resumeQueue,
+  // true until the running episode has really stopped (after a pause or removal too)
+  isWorkerBusy: () => activeProcessingEpids.size > 0,
   parseMasterPlaylistHeights,
   evaluateServerQualityForTarget,
 };

@@ -85,6 +85,14 @@ async function ensureMappingTablesExist() {
         image TEXT,
         PRIMARY KEY (livechart_id, episode)
       );
+      CREATE TABLE IF NOT EXISTS anime_relations (
+        malid INTEGER,
+        anilist_id INTEGER,
+        related_malid INTEGER,
+        related_anilist_id INTEGER,
+        is_main INTEGER NOT NULL DEFAULT 0,
+        sort_key INTEGER NOT NULL DEFAULT 99999
+      );
       CREATE TABLE IF NOT EXISTS anime (
         uid TEXT PRIMARY KEY,
         malid INTEGER UNIQUE,
@@ -252,6 +260,10 @@ async function ensureMappingTablesExist() {
         CREATE INDEX IF NOT EXISTS idx_unmapped_provider ON unmapped_items(provider);
         CREATE INDEX IF NOT EXISTS idx_unmapped_media_type ON unmapped_items(media_type);
         CREATE INDEX IF NOT EXISTS idx_next_episodes_date ON next_episodes(date);
+        CREATE INDEX IF NOT EXISTS idx_anime_relations_malid ON anime_relations(malid);
+        CREATE INDEX IF NOT EXISTS idx_anime_relations_al ON anime_relations(anilist_id);
+        CREATE INDEX IF NOT EXISTS idx_anime_relations_rel_malid ON anime_relations(related_malid);
+        CREATE INDEX IF NOT EXISTS idx_anime_relations_rel_al ON anime_relations(related_anilist_id);
         CREATE INDEX IF NOT EXISTS idx_anime_genres ON anime(genres);
         CREATE INDEX IF NOT EXISTS idx_manga_genres ON manga(genres);
       `);
@@ -287,6 +299,14 @@ async function ensureMappingTablesExist() {
         date: "TEXT",
         title: "TEXT",
         image: "TEXT",
+      },
+      anime_relations: {
+        malid: "INTEGER",
+        anilist_id: "INTEGER",
+        related_malid: "INTEGER",
+        related_anilist_id: "INTEGER",
+        is_main: "INTEGER DEFAULT 0",
+        sort_key: "INTEGER DEFAULT 99999",
       },
       unmapped_items: {
         id: "TEXT",
@@ -945,6 +965,7 @@ async function runCheckForMappingUpdates(force = false) {
     "manga",
     "anime_titles",
     "next_episodes",
+    "anime_relations",
     ...Array.from(installedProviders),
   ];
   const reqTables = {};
@@ -971,7 +992,8 @@ async function runCheckForMappingUpdates(force = false) {
       tbl === "anime" ||
       tbl === "manga" ||
       tbl === "anime_titles" ||
-      tbl === "next_episodes";
+      tbl === "next_episodes" ||
+      tbl === "anime_relations";
     const effectiveTs =
       actualCount === 0 || (force && !isCoreTable) ? 0 : storedTs;
     reqTables[tbl] = {
@@ -1345,8 +1367,8 @@ async function resolveFolderTrackerIds(folderName, mediaType, hasTitlesTable) {
   if (hasTitlesTable) {
     for (const cand of candidates) {
       const norm = cand.toLowerCase().replace(/[^a-z0-9]/g, "");
-      // Avoid random matches on 1-2 char folder names like "C" or "K"
-      if (norm.length < 3) continue;
+      // Avoid random matches on 1-char folder names like "C" or "K" unless a year is present
+      if (!norm || (norm.length < 2 && !folderYear)) continue;
       try {
         if (folderYear) {
           // First try exact normalized_title with matching year
@@ -1372,17 +1394,19 @@ async function resolveFolderTrackerIds(folderName, mediaType, hasTitlesTable) {
 
           // Prefix match for sequels like "Sousou no Frieren (2026)" -> "Sousou no Frieren 2nd Season"
           const prefixRows =
-            (await mappingQueryAll(
-              `SELECT t.malid, t.anilist_id, t.mangabaka_id, t.normalized_title, COALESCE(m.title, t.title) AS title
-               FROM anime_titles t
-               JOIN ${mappingTable} m ON (t.malid IS NOT NULL AND m.malid = t.malid)
-               WHERE t.normalized_title GLOB ?
-                 AND m.year = ?
-                 AND (t.media_type = ? OR t.media_type IS NULL)
-               ORDER BY LENGTH(t.normalized_title) ASC, m.popularity DESC
-               LIMIT 5`,
-              [`${norm}*`, folderYear, mediaType],
-            )) || [];
+            norm.length >= 3
+              ? (await mappingQueryAll(
+                  `SELECT t.malid, t.anilist_id, t.mangabaka_id, t.normalized_title, COALESCE(m.title, t.title) AS title
+                   FROM anime_titles t
+                   JOIN ${mappingTable} m ON (t.malid IS NOT NULL AND m.malid = t.malid)
+                   WHERE t.normalized_title GLOB ?
+                     AND m.year = ?
+                     AND (t.media_type = ? OR t.media_type IS NULL)
+                   ORDER BY LENGTH(t.normalized_title) ASC, m.popularity DESC
+                   LIMIT 5`,
+                  [`${norm}*`, folderYear, mediaType],
+                )) || []
+              : [];
           const confidentRow = prefixRows.find(
             (r) =>
               (r.malid || r.anilist_id || r.mangabaka_id) &&
@@ -1412,7 +1436,7 @@ async function resolveFolderTrackerIds(folderName, mediaType, hasTitlesTable) {
 
   for (const cand of candidates) {
     const norm = cand.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (norm.length < 3) continue;
+    if (!norm || (norm.length < 2 && !folderYear)) continue;
     try {
       const orderClause = folderYear
         ? `ORDER BY (CASE WHEN year = ? THEN 0 ELSE 1 END), malid IS NOT NULL DESC, popularity DESC`

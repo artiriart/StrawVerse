@@ -1,46 +1,38 @@
-import Swal from "sweetalert2";
-
-const THEME = {
-  background: "var(--bg-secondary)",
-  color: "var(--text-main)",
-};
+import { openConfirmDialog } from "@/components/custom/confirmDialogStore";
 
 export const swalSuccess = (title, text) =>
-  Swal.fire({
-    ...THEME,
+  openConfirmDialog({
     title,
     text,
-    icon: "success",
-    confirmButtonColor: "var(--accent)",
+    confirmText: "OK",
+    cancelText: "",
+    variant: "accent",
   });
 
 export const swalError = (title, text) =>
-  Swal.fire({
-    ...THEME,
+  openConfirmDialog({
     title,
     text,
-    icon: "error",
-    confirmButtonColor: "var(--accent)",
+    confirmText: "OK",
+    cancelText: "",
+    variant: "danger",
   });
 
 export const swalConfirm = (title, text, confirmText = "Yes") =>
-  Swal.fire({
-    ...THEME,
+  openConfirmDialog({
     title,
     text,
-    icon: "warning",
-    showCancelButton: true,
-    confirmButtonText: confirmText,
-    cancelButtonText: "Cancel",
-    confirmButtonColor: "var(--danger)",
-    cancelButtonColor: "var(--bg-tertiary)",
+    confirmText,
+    cancelText: "Cancel",
+    variant: "danger",
   });
+
 // fallow-ignore-next-line unused-export
 export const swalInfo = (title, text) =>
-  Swal.fire({
-    ...THEME,
+  openConfirmDialog({
     title,
     text,
-    icon: "info",
-    confirmButtonColor: "var(--accent)",
+    confirmText: "OK",
+    cancelText: "",
+    variant: "glass",
   });
